@@ -15,6 +15,7 @@ It never plays for you, sends anything online, or changes the game.
   - [Spawn maps](#spawn-maps)
 - [Files it writes](#files-it-writes)
 - [Compiling it yourself](#compiling-it-yourself)
+- [Changelog](CHANGELOG.md)
 
 ---
 
@@ -87,6 +88,10 @@ identified. `inscribable` is corrected at the same time.
   buy one and press it again: it carries on with what is left.
 - Items you identify yourself (by hand, or with Toolbox's own Identify all) while the plugin is loaded
   are logged too.
+- **Identified without the plugin loaded?** Press "Identify & log" anyway: blue, purple and gold items
+  already identified in bags 1–4 are caught up too, but only when every mod the item showed when it
+  dropped is still on it (the drop's raw mods are its fingerprint). An item that is already logged is
+  never written twice.
 - **Multibox:** load the plugin on every account but tick "Logging active" on one only. Each account
   fills in the rows of its own drops whenever it identifies them, even days later.
 - **Matching:** an identified item goes to a row of its own account that has no mods yet, with the same

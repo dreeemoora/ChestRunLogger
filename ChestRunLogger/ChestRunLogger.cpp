@@ -2477,6 +2477,34 @@ void ChestRunLogger::WatchInventory()
     }
 }
 
+void ChestRunLogger::QueueAlreadyIdentified()
+{
+    for (const auto bag_id : INVENTORY_BAGS) {
+        const auto* bag = GW::Items::GetBag(bag_id);
+        if (!bag) {
+            continue;
+        }
+        for (const auto* item : bag->items) {
+            if (!item || !(item->interaction & INTERACTION_IDENTIFIED) || (item->interaction & INTERACTION_GREEN)) {
+                continue;
+            }
+            const std::string_view rarity = ItemRarity(*item);
+            if (rarity != "Blue" && rarity != "Purple" && rarity != "Gold") {
+                continue;
+            }
+            if (watched_unidentified.contains(item->item_id) || std::ranges::contains(identified_items, item->item_id, &IdentifiedItem::item_id)) {
+                continue;
+            }
+            IdentifiedItem identified;
+            identified.id = next_id++;
+            identified.item_id = item->item_id;
+            identified.found_at = TIMER_INIT();
+            identified.catch_up = true;
+            identified_items.push_back(std::move(identified));
+        }
+    }
+}
+
 IdentifiedItem* ChestRunLogger::FindIdentified(const uintptr_t id)
 {
     const auto it = std::ranges::find(identified_items, id, &IdentifiedItem::id);
@@ -2575,13 +2603,15 @@ void ChestRunLogger::WriteIdentifiedMods()
             int score = -1;
             std::string when;
         } best;
-        for (size_t fi = 0; fi < files.size(); fi++) {
+        bool already_logged = false;
+        for (size_t fi = 0; fi < files.size() && !already_logged; fi++) {
             const auto& lines = files[fi].lines;
             const auto& t = files[fi].table;
             const auto col = [&t](const char* name) { return t.Column(name); };
             const auto c_opener = col("opened_by"), c_done = col("identified_name"), c_model = col("model_id"), c_file = col("model_file_id");
             const auto c_type = col("item_type"), c_rarity = col("rarity"), c_req = col("req_value"), c_attr = col("req_attribute");
             const auto c_dmg = col("damage_max"), c_raw = col("raw_mods"), c_date = col("date"), c_time = col("time");
+            const auto c_done_raw = col("identified_raw_mods");
             const auto needed = std::max({c_opener, c_model, c_file, c_rarity});
             if (needed == SIZE_MAX) {
                 continue;
@@ -2592,6 +2622,11 @@ void ChestRunLogger::WriteIdentifiedMods()
                 }
                 const auto f = SplitCsvLine(lines[li], t.sep);
                 const auto at = [&f](const size_t c) { return c < f.size() ? f[c] : std::string{}; };
+                if (identified.catch_up && f.size() > needed && f[c_opener] == me && at(c_done) == identified.name
+                    && at(c_done_raw) == identified.raw_mods) {
+                    already_logged = true;
+                    break;
+                }
                 if (f.size() <= needed || f[c_opener] != me || !at(c_done).empty() || f[c_model] != Num(identified.model_id)
                     || f[c_file] != Num(identified.model_file_id) || f[c_rarity] != identified.rarity || at(c_type) != identified.type) {
                     continue;
@@ -2604,6 +2639,9 @@ void ChestRunLogger::WriteIdentifiedMods()
                 }
                 const auto drop_mods = SplitRawMods(at(c_raw));
                 const bool mods_kept = std::ranges::all_of(drop_mods, [&identified_mods](const std::string& m) { return identified_mods.contains(m); });
+                if (identified.catch_up && (drop_mods.empty() || !mods_kept)) {
+                    continue;
+                }
                 // Newest first: the bags hold the latest drops, older rows are mostly items sold or salvaged unidentified.
                 const int score = mods_kept ? 1 : 0;
                 const auto when = at(c_date) + " " + at(c_time);
@@ -2612,7 +2650,7 @@ void ChestRunLogger::WriteIdentifiedMods()
                 }
             }
         }
-        if (best.file == SIZE_MAX) {
+        if (already_logged || best.file == SIZE_MAX) {
             unmatched.push_back(identified.id);
             continue;
         }
@@ -2657,10 +2695,17 @@ void ChestRunLogger::WriteIdentifiedMods()
         }
     }
     mods_logged += static_cast<uint32_t>(written.size());
+    mods_caught_up += static_cast<uint32_t>(std::ranges::count_if(identified_items, [&written](const IdentifiedItem& i) {
+        return i.catch_up && written.contains(i.id);
+    }));
     std::erase_if(identified_items, [&written](const IdentifiedItem& i) { return written.contains(i.id); });
     // A drop's row is written a few seconds after it lands, so an item identified right away may not have one yet.
     std::erase_if(identified_items, [this, &unmatched](const IdentifiedItem& i) {
-        if (std::ranges::find(unmatched, i.id) == unmatched.end() || TIMER_DIFF(i.found_at) < UNMATCHED_KEEP_MS) {
+        const bool is_unmatched = std::ranges::find(unmatched, i.id) != unmatched.end();
+        if (i.catch_up) {
+            return is_unmatched;
+        }
+        if (!is_unmatched || TIMER_DIFF(i.found_at) < UNMATCHED_KEEP_MS) {
             return false;
         }
         ++mods_not_from_chest;
@@ -2977,6 +3022,7 @@ void ChestRunLogger::Draw(IDirect3DDevice9*)
         }
     }
     else if (ImGui::Button("Identify & log")) {
+        QueueAlreadyIdentified();
         id_all = {};
         id_all.active = true;
         id_status = "Identifying...";
@@ -2985,10 +3031,15 @@ void ChestRunLogger::Draw(IDirect3DDevice9*)
         ImGui::SetTooltip("Identifies every unidentified item in your bags (not storage), superior kits first.\n"
                           "The mods of items that came out of a logged chest go into that drop's row in runs\\<map name>.csv.\n"
                           "Works on every account: load this plugin there too, no need to tick Logging active.\n"
-                          "Items you identify yourself while the plugin is loaded are logged the same way.");
+                          "Items you identify yourself while the plugin is loaded are logged the same way.\n"
+                          "Items already identified without the plugin are caught up too, when every mod seen at the drop is still on them.");
     }
     ImGui::SameLine();
     ImGui::Text("Mods logged: %u", mods_logged);
+    if (mods_caught_up) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("(%u already identified, caught up)", mods_caught_up);
+    }
     if (mods_not_from_chest) {
         ImGui::SameLine();
         ImGui::TextDisabled("(%u identified item(s) not from a logged chest)", mods_not_from_chest);

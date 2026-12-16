@@ -105,6 +105,7 @@ struct IdentifiedItem {
     uint32_t item_id = 0;
     clock_t found_at = 0;
     bool captured = false;
+    bool catch_up = false;
     uint32_t decodes_left = 0;
 
     uint32_t model_id = 0;
@@ -215,6 +216,7 @@ private:
     void SplitOldCsv();
 
     void WatchInventory();
+    void QueueAlreadyIdentified();
     void CaptureIdentified(IdentifiedItem& identified);
     IdentifiedItem* FindIdentified(uintptr_t id);
     void WriteIdentifiedMods();
@@ -237,6 +239,7 @@ private:
     clock_t last_inventory_watch = 0;
     clock_t last_mods_write = 0;
     uint32_t mods_logged = 0;
+    uint32_t mods_caught_up = 0;
     uint32_t mods_not_from_chest = 0;
 
     struct IdentifyAll {

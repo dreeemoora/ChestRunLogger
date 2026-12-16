@@ -116,7 +116,9 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           SUM=$(cut -d' ' -f1 out/ChestRunLogger.dll.sha256)
-          cat > notes.md <<EOF
+          awk -v v="## ${VERSION}" '$0 == v {on = 1; next} /^## / {on = 0} on' plugin/CHANGELOG.md > notes.md
+          if [ -s notes.md ]; then printf '\n---\n\n' >> notes.md; fi
+          cat >> notes.md <<EOF
           Built by GitHub Actions from commit ${GITHUB_SHA} of this repository,
           inside GWToolbox++ ${TOOLBOX_COMMIT}.
           Build log: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
