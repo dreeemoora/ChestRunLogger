@@ -8,6 +8,7 @@ It only reads what the game client already shows you and writes files on your ow
 It never plays for you, sends anything online, or changes the game.
 
 - [Installing](#installing)
+  - [Checking the DLL](#checking-the-dll)
 - [How it works](#how-it-works)
   - [Recording](#recording)
   - [Identified mods](#identified-mods)
@@ -20,10 +21,32 @@ It never plays for you, sends anything online, or changes the game.
 ## Installing
 
 1. If an older version is loaded in Toolbox, unload it first (Toolbox > Settings > Plugins).
-2. Copy `bin/ChestRunLogger.dll` into your Toolbox plugins folder:
+2. Download `ChestRunLogger.dll` from the latest release on the
+   [Releases page](https://github.com/dreeemoora/ChestRunLogger/releases/latest) and copy it into your
+   Toolbox plugins folder:
    `Documents\GWToolboxpp\<your Toolbox profile>\plugins\`
 3. In game, open Toolbox > Settings > Plugins and load it (or restart Toolbox).
 4. Open the **Chest Run Logger** window from the Toolbox main window.
+
+### Checking the DLL
+
+The DLL is never built on a personal PC: GitHub builds it from the source in this repository with the
+public [build script](.github/workflows/build.yml), and publishes it with the build log.
+You can check this in two ways:
+
+- **It was built by GitHub from this source:** each release carries a build attestation signed by GitHub.
+  With the [GitHub CLI](https://cli.github.com/) installed, run in the folder holding the DLL:
+  ```
+  gh attestation verify ChestRunLogger.dll -R dreeemoora/ChestRunLogger
+  ```
+  It shows the exact commit and build run that produced your file. Any other file fails the check.
+- **Your download is intact:** compare its SHA-256 with the one in the release notes (also in
+  `ChestRunLogger.dll.sha256`). In PowerShell:
+  ```
+  Get-FileHash ChestRunLogger.dll -Algorithm SHA256
+  ```
+
+Or compile it yourself, see [Compiling it yourself](#compiling-it-yourself).
 
 ---
 
@@ -179,5 +202,8 @@ The plugin is built inside a GWToolbox++ source checkout and uses the GWCA libra
 | `ChestRunLogger.h` / `.cpp` | The plugin: recording, identifying, CSV files, map shape and exits, the Toolbox window. |
 | `SpawnMapTemplate.h` | The spawn map web page (HTML, CSS, JavaScript), stored as raw string chunks under 16 KB each because of the MSVC string literal limit. The plugin fills in the data and writes the `.html` file. |
 
-Built and tested against GWToolbox++ master of November 2026. If a newer Toolbox changes the plugin
-interface or GWCA, the plugin may need small changes to compile.
+The release DLLs are built against GWToolbox++ commit
+[`1ce867e`](https://github.com/gwdevhub/GWToolboxpp/commit/1ce867e5557622408132495b92766ba3e59c1b76)
+(master of 4 October 2026); [`.github/workflows/build.yml`](.github/workflows/build.yml) does exactly
+the steps above on a GitHub machine. If a newer Toolbox changes the plugin interface or GWCA, the plugin
+may need small changes to compile.
