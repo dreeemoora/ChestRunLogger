@@ -51,6 +51,8 @@ It never plays for you, sends anything online, or changes the game.
 - If the CSV is open in Excel when the plugin wants to write, the lines are kept and written as soon
   as Excel closes it (a red line in the window tells you).
 
+![The plugin window: session stats per player and the loot of each chest](images/plugin-window.png)
+
 ### Identified mods
 
 Items drop unidentified, so their mods are unknown when the chest opens. The last three columns
@@ -105,6 +107,12 @@ identified. `inscribable` is corrected at the same time.
 - How to read the %: runs with a chest at that spot / runs you logged on that map. Only opened chests
   are logged, so spots you never walk past look emptier than they are. The numbers start to mean
   something after roughly 20–30 runs on a map.
+
+![Spawn map of Skyward Reach: chest spots over 88 runs, with exits and a hand-drawn route](images/spawn-map.png)
+
+| Normal vs hard mode, notes, drops by item type | Mods on identified weapons | Requirements |
+|---|---|---|
+| ![Normal mode vs hard mode, My notes and Drops by item type](images/nm-hm-notes-item-types.png) | ![Mods on identified weapons, shield block open](images/mods-on-weapons.png) | ![Requirements, sword block open](images/requirements.png) |
 
 ### Notes
 
