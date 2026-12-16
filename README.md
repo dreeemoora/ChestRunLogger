@@ -1,0 +1,175 @@
+# Chest Run Logger
+
+A [GWToolbox++](https://github.com/gwdevhub/GWToolboxpp) plugin for Guild Wars that records every locked
+chest you and your party open during a chest run, with the chest's position on the map, and turns your
+logs into a **spawn map** page you can open in any browser.
+
+It only reads what the game client already shows you and writes files on your own PC.
+It never plays for you, sends anything online, or changes the game.
+
+- [Installing](#installing)
+- [How it works](#how-it-works)
+  - [Recording](#recording)
+  - [Identified mods](#identified-mods)
+  - [Spawn maps](#spawn-maps)
+- [Files it writes](#files-it-writes)
+- [Compiling it yourself](#compiling-it-yourself)
+
+---
+
+## Installing
+
+1. If an older version is loaded in Toolbox, unload it first (Toolbox > Settings > Plugins).
+2. Copy `bin/ChestRunLogger.dll` into your Toolbox plugins folder:
+   `Documents\GWToolboxpp\<your Toolbox profile>\plugins\`
+3. In game, open Toolbox > Settings > Plugins and load it (or restart Toolbox).
+4. Open the **Chest Run Logger** window from the Toolbox main window.
+
+---
+
+## How it works
+
+### Recording
+
+- **"Logging active" starts unticked every time you launch the game**, on purpose.
+  Nothing is written while it is off.
+- Tick it on **one** account. If you multibox, that one account records the chest loot of the
+  whole party (everyone in compass range), with who opened each chest.
+- A **run** starts when you enter an explorable area with logging on and ends when you leave it
+  (or untick logging). Each run gets an id like `20261212-135138`.
+- **One row per item** that came out of a chest: date, time, run id, map, NM/HM, party size,
+  Favor of the Gods, chest number in the run, chest name, chest coordinates (x, y, z), who opened it,
+  then the item: name, quantity, value, rarity, type (Armor, Wand, Staff…), profession,
+  requirement, damage, dye and raw mods.
+- Lockpicks before/after and "lockpick broke" are filled in only for the logging account
+  (the game does not show other accounts' inventories).
+- Locked chests you saw but did not open get one row with the item columns empty, so you can see
+  the chests you skipped.
+- The window shows, for the current run and the whole session: chests opened per player, value and
+  gold count per player, items per rarity, your lockpick use and retention, the chests on this map
+  (opened by whom, or not opened), and the loot.
+- If the CSV is open in Excel when the plugin wants to write, the lines are kept and written as soon
+  as Excel closes it (a red line in the window tells you).
+
+### Identified mods
+
+Items drop unidentified, so their mods are unknown when the chest opens. The last three columns
+(`identified_name`, `identified_mods`, `identified_raw_mods`) are filled in later, when the item is
+identified. `inscribable` is corrected at the same time.
+
+- **"Identify & log"** identifies every unidentified item in bags 1–4 (not storage), one at a time,
+  superior identification kits first, the kit with the fewest uses left first. If you run out of kits,
+  buy one and press it again: it carries on with what is left.
+- Items you identify yourself (by hand, or with Toolbox's own Identify all) while the plugin is loaded
+  are logged too.
+- **Multibox:** load the plugin on every account but tick "Logging active" on one only. Each account
+  fills in the rows of its own drops whenever it identifies them, even days later.
+- **Matching:** an identified item goes to a row of its own account that has no mods yet, with the same
+  model, skin, type, rarity, requirement and maximum damage. A row whose pre-identification raw mods
+  are all still present on the item is preferred (they survive identification exactly, which makes a
+  strong fingerprint). If several rows still fit, the newest drop is used: your bags hold your latest
+  drops, older rows are often items sold or salvaged unidentified. Bag slots are never used, so items
+  moving around in your inventory do not matter.
+- Items that did not come out of a logged chest are identified but not logged.
+- Several game clients can write at the same time: each one locks the file and waits its turn.
+
+### Spawn maps
+
+- **Map shape:** at the start of your first logged run on a map, the plugin saves the walkable area and
+  the portals to `maps\<map name>.json` ("Export map shape" does it by hand).
+- **Exit names:** when you enter an explorable area, the plugin guesses where each portal leads from the
+  game's world map. When you walk through a portal (or arrive next to one), the real destination replaces
+  the guess. Both are kept in `maps\exits.csv`, which you can edit by hand.
+- **"Make spawn map":** choose a map and press the button. It reads `runs\<map name>.csv`, writes
+  `maps\<map name>.html` and opens it in your browser. The page works offline and is a single file.
+  It shows:
+  - the real outline of the map, north up, with the exits and their names;
+  - every chest you opened, grouped into **spots** (chests within 800 units of each other); bigger,
+    darker circles = a chest was there in more runs, with the % of runs;
+  - **Show:** switch everything between all runs, normal mode only and hard mode only;
+  - **Normal mode vs hard mode:** runs, chests per run, golds and purples per run, gold and purple
+    rates, lockpick breaks, with the hard mode difference in %;
+  - **Mods on identified weapons:** one block per weapon type, with inherent mods
+    (none / single / dual for wands, offhands and shields), every mod with how many items had it,
+    and the base stats; click a line for the values seen and the skins;
+  - **Requirements:** per type and requirement: items, golds, purples and "At max %" (items with the
+    best damage, energy or armor of that type); click a line for every value seen;
+  - sortable lists: **Drops by item type**, **Skins and their drop rate**, **Spots** and
+    **Drops by location** (click a circle on the map to see only what dropped there).
+- **Skins that share a name** get the Guild Wars wiki skin in brackets, for example
+  *War Hammer (ram)*. 41 shared names are known in advance; they are listed in `maps\skin_names.csv`,
+  which you can edit. A skin not on that list shows its number.
+- **Your own notes** are kept in your browser for that map, and stay when you remake the map:
+  draw your route, pin notes on the map, a free text box. **"Save a copy to share"** downloads the page
+  with your route and notes stored inside it.
+- How to read the %: runs with a chest at that spot / runs you logged on that map. Only opened chests
+  are logged, so spots you never walk past look emptier than they are. The numbers start to mean
+  something after roughly 20–30 runs on a map.
+
+### Notes
+
+- Favor of the Gods: if Toolbox's own Favor tracker is turned off, the plugin types `/favor` in chat
+  about once a minute to know whether favor is active.
+- Chests opened out of the logging account's compass range are not seen and not recorded.
+
+---
+
+## Files it writes
+
+Everything goes to `Documents\GWToolboxpp\<your Toolbox profile>\plugins\ChestRunLogger\`
+("Open log folder" opens it):
+
+| File | Content |
+|---|---|
+| `runs\<map name>.csv` | One row per chest item (or unopened chest). Starts with a `sep=` line so Excel splits the columns whatever your Windows language. |
+| `maps\<map name>.json` | Map outline and portals. |
+| `maps\<map name>.html` | The spawn map page. |
+| `maps\exits.csv` | Learned and guessed exit names. |
+| `maps\skin_names.csv` | Names for skins that share an item name. |
+
+Two maps with the same name get ` (<map id>)` added to the file name.
+If a plugin update changes the columns, the old CSV is renamed `_old_<date>` and a new one is started.
+
+---
+
+## Compiling it yourself
+
+The plugin is built inside a GWToolbox++ source checkout and uses the GWCA library that comes with it.
+
+**Requirements** (the same as GWToolbox++ itself, see its README)
+- Visual Studio 2026 (18.0+) with the **Desktop development with C++** workload
+  (v144 toolset, C++23, Windows 11 SDK).
+- CMake 3.29+ and vcpkg: both come with the **Developer PowerShell for VS**.
+- Git.
+
+**Steps** (all in a **Developer PowerShell for VS**)
+
+1. Get GWToolbox++:
+   ```
+   git clone https://github.com/gwdevhub/GWToolboxpp.git
+   cd GWToolboxpp
+   ```
+2. Copy the `ChestRunLogger` folder of this repository to `GWToolboxpp\plugins\ChestRunLogger\`.
+3. Open `GWToolboxpp\cmake\gwtoolboxdll_plugins.cmake` and add this line at the end, after the
+   `add_tb_plugin(ExamplePlugin)` block:
+   ```cmake
+   add_tb_plugin(ChestRunLogger)
+   ```
+4. Configure (32-bit, this is what the preset does) and build only the plugin:
+   ```
+   cmake --preset=vcpkg
+   cmake --build build --config RelWithDebInfo --target ChestRunLogger
+   ```
+   Or `cmake --open build` and build the **ChestRunLogger** project in Visual Studio.
+5. The DLL is in `bin\RelWithDebInfo\ChestRunLogger.dll`. Install it as described in
+   [Installing](#installing).
+
+**Source files**
+
+| File | Content |
+|---|---|
+| `ChestRunLogger.h` / `.cpp` | The plugin: recording, identifying, CSV files, map shape and exits, the Toolbox window. |
+| `SpawnMapTemplate.h` | The spawn map web page (HTML, CSS, JavaScript), stored as raw string chunks under 16 KB each because of the MSVC string literal limit. The plugin fills in the data and writes the `.html` file. |
+
+Built and tested against GWToolbox++ master of November 2026. If a newer Toolbox changes the plugin
+interface or GWCA, the plugin may need small changes to compile.
