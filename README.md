@@ -69,6 +69,9 @@ Or compile it yourself, see [Compiling it yourself](#compiling-it-yourself).
   (the game does not show other accounts' inventories).
 - Locked chests you saw but did not open get one row with the item columns empty, so you can see
   the chests you skipped.
+- **`picked_up`** (last column): `yes` once the item was picked up, `no` if it was left on the ground.
+  The game client of the player who opened the chest writes it, so that account needs the plugin loaded
+  (logging can stay off there). Empty means unknown.
 - The window shows, for the current run and the whole session: chests opened per player, value and
   gold count per player, items per rarity, your lockpick use and retention, the chests on this map
   (opened by whom, or not opened), and the loot.
@@ -79,7 +82,7 @@ Or compile it yourself, see [Compiling it yourself](#compiling-it-yourself).
 
 ### Identified mods
 
-Items drop unidentified, so their mods are unknown when the chest opens. The last three columns
+Items drop unidentified, so their mods are unknown when the chest opens. Three columns
 (`identified_name`, `identified_mods`, `identified_raw_mods`) are filled in later, when the item is
 identified. `inscribable` is corrected at the same time.
 
@@ -95,11 +98,12 @@ identified. `inscribable` is corrected at the same time.
 - **Multibox:** load the plugin on every account but tick "Logging active" on one only. Each account
   fills in the rows of its own drops whenever it identifies them, even days later.
 - **Matching:** an identified item goes to a row of its own account that has no mods yet, with the same
-  model, skin, type, rarity, requirement and maximum damage. A row whose pre-identification raw mods
-  are all still present on the item is preferred (they survive identification exactly, which makes a
-  strong fingerprint). If several rows still fit, the newest drop is used: your bags hold your latest
-  drops, older rows are often items sold or salvaged unidentified. Bag slots are never used, so items
-  moving around in your inventory do not matter.
+  model, skin, type, rarity, requirement and maximum damage, and only if every raw mod the item showed
+  when it dropped is still on it (they survive identification exactly, which makes a strong
+  fingerprint). Rows marked `picked_up` = `no` are never used, rows marked `yes` come first. If several
+  rows still fit, the newest drop is used: your bags hold your latest drops, older rows are often items
+  sold or salvaged unidentified. Bag slots are never used, so items moving around in your inventory do
+  not matter.
 - Items that did not come out of a logged chest are identified but not logged.
 - Several game clients can write at the same time: each one locks the file and waits its turn.
 
@@ -109,7 +113,10 @@ identified. `inscribable` is corrected at the same time.
   the portals to `maps\<map name>.json` ("Export map shape" does it by hand).
 - **Exit names:** when you enter an explorable area, the plugin guesses where each portal leads from the
   game's world map. When you walk through a portal (or arrive next to one), the real destination replaces
-  the guess. Both are kept in `maps\exits.csv`, which you can edit by hand.
+  the guess. Where a map is entered without a portal next to you (Bukdek Byway from Kaineng Center, for
+  example), the place you arrive at is recorded as the exit to the map you came from.
+  To fix a wrong name, open **"Exit names"** in the window, type the right name and press Enter; a name
+  you type is never replaced. Everything is kept in `maps\exits.csv`.
 - **"Make spawn map":** choose a map and press the button. It reads `runs\<map name>.csv`, writes
   `maps\<map name>.html` and opens it in your browser. The page works offline and is a single file.
   It shows:
@@ -160,11 +167,12 @@ Everything goes to `Documents\GWToolboxpp\<your Toolbox profile>\plugins\ChestRu
 | `runs\<map name>.csv` | One row per chest item (or unopened chest). Starts with a `sep=` line so Excel splits the columns whatever your Windows language. |
 | `maps\<map name>.json` | Map outline and portals. |
 | `maps\<map name>.html` | The spawn map page. |
-| `maps\exits.csv` | Learned and guessed exit names. |
+| `maps\exits.csv` | Learned, guessed and typed exit names. |
 | `maps\skin_names.csv` | Names for skins that share an item name. |
 
 Two maps with the same name get ` (<map id>)` added to the file name.
-If a plugin update changes the columns, the old CSV is renamed `_old_<date>` and a new one is started.
+If a plugin update adds columns, your CSV gets them in place. A CSV with columns the plugin does not know
+is renamed `_old_<date>` and a new one is started. Use the same plugin version on every account.
 
 ---
 

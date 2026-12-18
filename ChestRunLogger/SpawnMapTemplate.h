@@ -165,7 +165,9 @@ const D = __DATA__;
 const PORTALS = (D.map.portals || []).map(([x, y]) => {
   const e = D.exits.find((e) => Math.hypot(e[0] - x, e[1] - y) < 300);
   return [x, y, e ? e[2] : null, e ? !!e[3] : false];
-});
+}).concat(D.exits
+  .filter((e) => !e[3] && !(D.map.portals || []).some(([x, y]) => Math.hypot(e[0] - x, e[1] - y) < 300))
+  .map((e) => [e[0], e[1], e[2], false, true]));
 const SVGNS = 'http://www.w3.org/2000/svg';
 const RADIUS = 800;
 
@@ -484,10 +486,11 @@ function draw() {
   const mineStyle = 'fill: none; stroke: var(--mine); stroke-width: 5px; stroke-opacity: .8; stroke-linejoin: round; stroke-linecap: round';
   for (const s of strokes) el('path', {d: line(s), style: mineStyle}, mineLayer);
 
-  for (const [px, py, exit, guessed] of PORTALS) {
+  for (const [px, py, exit, guessed, spawn] of PORTALS) {
     const p = el('path', {d: 'M0,-8L8,0L0,8L-8,0Z', transform: `translate(${X(px)},${Y(py)})`, style: 'fill: var(--portal); stroke: var(--panel); stroke-width: 2px'}, g);
     hover(p, exit ? (guessed ? `Probably leads to ${exit}` : `Exit to ${exit}`) : 'Portal (destination unknown yet)',
-      guessed ? [`X ${px}, Y ${py}`, 'Guessed from the world map; walk through it once to confirm.'] : [`X ${px}, Y ${py}`]);
+      guessed ? [`X ${px}, Y ${py}`, 'Guessed from the world map; walk through it once to confirm.']
+        : spawn ? [`X ${px}, Y ${py}`, `Where you arrive from ${exit}; its portal is close by.`] : [`X ${px}, Y ${py}`]);
   }
   const groups = new Map();
   for (const [px, py, exit] of PORTALS) {

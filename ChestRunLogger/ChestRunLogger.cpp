@@ -54,6 +54,11 @@ namespace {
     constexpr float LEAVE_PORTAL_RANGE = 1500.f;
     constexpr float ARRIVE_PORTAL_RANGE = 2500.f;
     constexpr int SAME_PORTAL_RANGE = 300;
+    constexpr int SPAWN_ENTRANCE_RANGE = 1500;
+    constexpr int EXITS_LOCK_ATTEMPTS = 5;
+    constexpr DWORD EXITS_LOCK_WAIT_MS = 5;
+    constexpr clock_t EXITS_RELOAD_MS = 2000;
+    constexpr size_t EXIT_NAME_SIZE = 96;
 
     // Toolbox's own Favor Tracker already polls /favor every 30s; only poll ourselves when it is off.
     constexpr clock_t FAVOR_STALE_MS = 60000;
@@ -79,6 +84,7 @@ namespace {
     constexpr clock_t IDENTIFIED_SETTLE_MS = 750;
     constexpr clock_t MODS_WRITE_MS = 2000;
     constexpr clock_t UNMATCHED_KEEP_MS = 30000;
+    constexpr clock_t PICKUP_KEEP_MS = 60000;
     constexpr clock_t IDENTIFY_TIMEOUT_MS = 5000;
     constexpr clock_t IDENTIFY_PACE_MS = 250;
 
@@ -310,7 +316,7 @@ namespace {
         "chest_number;chest_name;chest_agent_id;chest_x;chest_y;chest_z;opened_by;lockpicks_before;lockpicks_after;lockpick_broke;"
         "item_name;quantity;value;rarity;item_x;item_y;item_id;model_id;model_file_id;item_type;profession;req_value;req_attribute;"
         "damage_min;damage_max;damage_type;inscribable;dye;interaction;item_formula;raw_mods;"
-        "identified_name;identified_mods;identified_raw_mods";
+        "identified_name;identified_mods;identified_raw_mods;picked_up";
     constexpr size_t OPENER_FIELDS = 4;
     constexpr size_t ITEM_FIELDS = 21;
 
@@ -388,6 +394,7 @@ namespace {
     {
         if (g_instance && packet && packet->type == 4 && packet->unk3 == 0) {
             g_instance->OnItemDropped(packet->agent_type, packet->position);
+            g_instance->TrackGroundDrop(packet->agent_type, packet->position);
         }
     }
 
@@ -1388,19 +1395,20 @@ void ChestRunLogger::ApplyGuess(const uint32_t map_id, const int x, const int y,
     if (destination.empty()) {
         return;
     }
-    const auto known = std::ranges::find_if(exits, [&](const MapExit& e) {
-        return e.map_id == map_id && std::abs(e.x - x) <= SAME_PORTAL_RANGE && std::abs(e.y - y) <= SAME_PORTAL_RANGE;
-    });
-    if (known == exits.end()) {
-        exits.push_back({map_id, x, y, {}, destination});
-    }
-    else if (known->guess != destination) {
+    ChangeExits([&] {
+        const auto known = std::ranges::find_if(exits, [&](const MapExit& e) {
+            return e.map_id == map_id && std::abs(e.x - x) <= SAME_PORTAL_RANGE && std::abs(e.y - y) <= SAME_PORTAL_RANGE;
+        });
+        if (known == exits.end()) {
+            exits.push_back({map_id, x, y, {}, destination});
+            return true;
+        }
+        if (known->guess == destination) {
+            return false;
+        }
         known->guess = destination;
-    }
-    else {
-        return;
-    }
-    SaveExits();
+        return true;
+    });
 }
 
 const GW::Vec2f* ChestRunLogger::NearestPortal(const float x, const float y, const float max_distance) const
@@ -1417,53 +1425,161 @@ const GW::Vec2f* ChestRunLogger::NearestPortal(const float x, const float y, con
     return nearest;
 }
 
-void ChestRunLogger::LoadExits()
+void ChestRunLogger::ParseExits(const std::string& content)
 {
     exits.clear();
-    std::ifstream in(csv_folder / L"maps" / L"exits.csv", std::ios::binary);
-    std::string line;
-    std::getline(in, line);
-    while (std::getline(in, line)) {
-        const auto fields = SplitCsvLine(line, ';');
+    const auto lines = SplitLines(content);
+    for (size_t i = 1; i < lines.size(); ++i) {
+        const auto fields = SplitCsvLine(lines[i], ';');
         const auto guess = fields.size() > 4 ? fields[4] : std::string{};
         if (fields.size() < 4 || (fields[3].empty() && guess.empty())) {
             continue;
         }
-        exits.push_back({static_cast<uint32_t>(std::strtoul(fields[0].c_str(), nullptr, 10)), std::atoi(fields[1].c_str()), std::atoi(fields[2].c_str()), fields[3], guess});
+        exits.push_back({static_cast<uint32_t>(std::strtoul(fields[0].c_str(), nullptr, 10)), std::atoi(fields[1].c_str()),
+            std::atoi(fields[2].c_str()), fields[3], guess, fields.size() > 5 && fields[5] == "1"});
     }
 }
 
-void ChestRunLogger::SaveExits() const
+void ChestRunLogger::LoadExits()
 {
-    std::error_code ec;
-    std::filesystem::create_directories(csv_folder / L"maps", ec);
-    std::ofstream out(csv_folder / L"maps" / L"exits.csv", std::ios::binary | std::ios::trunc);
-    out << "map_id;portal_x;portal_y;leads_to;world_map_guess\r\n";
-    for (const auto& exit : exits) {
-        out << exit.map_id << ';' << exit.x << ';' << exit.y << ';' << CsvField(exit.destination, ';') << ';' << CsvField(exit.guess, ';') << "\r\n";
+    std::ifstream in(csv_folder / L"maps" / L"exits.csv", std::ios::binary);
+    if (!in.is_open()) {
+        return;
     }
+    std::ostringstream text;
+    text << in.rdbuf();
+    ParseExits(text.str());
 }
 
-void ChestRunLogger::RecordExit(const uint32_t map_id, const GW::Vec2f& portal, const std::string& destination)
+// Every game client edits this file, so each change starts from what is on disk instead of this client's copy.
+bool ChestRunLogger::ChangeExits(const std::function<bool()>& change)
+{
+    const auto folder = csv_folder / L"maps";
+    std::error_code ec;
+    std::filesystem::create_directories(folder, ec);
+    const auto edit = [this, &change](std::string& content) {
+        ParseExits(content);
+        if (!change()) {
+            return false;
+        }
+        content = "map_id;portal_x;portal_y;leads_to;world_map_guess;typed_by_hand\r\n";
+        for (const auto& exit : exits) {
+            content += Num(exit.map_id) + ';' + Num(exit.x) + ';' + Num(exit.y) + ';' + CsvField(exit.destination, ';') + ';'
+                       + CsvField(exit.guess, ';') + ';' + (exit.typed ? "1" : "") + "\r\n";
+        }
+        return true;
+    };
+    for (int attempt = 0; attempt < EXITS_LOCK_ATTEMPTS; ++attempt) {
+        if (EditFileLocked(folder / L"exits.csv", edit)) {
+            return true;
+        }
+        Sleep(EXITS_LOCK_WAIT_MS);
+    }
+    return false;
+}
+
+void ChestRunLogger::RecordExit(const uint32_t map_id, const GW::Vec2f& portal, const std::string& destination, const int same_range)
 {
     if (!map_id || destination.empty()) {
         return;
     }
     const auto x = static_cast<int>(std::lround(portal.x));
     const auto y = static_cast<int>(std::lround(portal.y));
-    const auto known = std::ranges::find_if(exits, [&](const MapExit& e) {
-        return e.map_id == map_id && std::abs(e.x - x) <= SAME_PORTAL_RANGE && std::abs(e.y - y) <= SAME_PORTAL_RANGE;
-    });
-    if (known != exits.end()) {
-        if (known->destination == destination) {
-            return;
+    ChangeExits([&] {
+        const auto known = std::ranges::find_if(exits, [&](const MapExit& e) {
+            return e.map_id == map_id && std::abs(e.x - x) <= same_range && std::abs(e.y - y) <= same_range;
+        });
+        if (known == exits.end()) {
+            exits.push_back({map_id, x, y, destination});
+            return true;
+        }
+        if (known->typed || known->destination == destination) {
+            return false;
         }
         known->destination = destination;
+        return true;
+    });
+}
+
+void ChestRunLogger::RenameExit(const uint32_t map_id, const int x, const int y, std::string name)
+{
+    name.erase(0, name.find_first_not_of(' '));
+    name.erase(name.find_last_not_of(' ') + 1);
+    auto found = false;
+    const auto saved = ChangeExits([&] {
+        const auto exit = std::ranges::find_if(exits, [&](const MapExit& e) { return e.map_id == map_id && e.x == x && e.y == y; });
+        found = exit != exits.end() && (!name.empty() || !exit->guess.empty());
+        if (!found) {
+            return false;
+        }
+        exit->destination = name;
+        exit->typed = !name.empty();
+        return true;
+    });
+    exit_status = !saved  ? "Not saved: exits.csv is open in another program."
+                  : !found ? "Not changed: this exit has no guess to go back to."
+                  : name.empty() ? "Back to the world map guess."
+                                 : "Saved: " + name;
+}
+
+void ChestRunLogger::DrawExitNames(const uint32_t map_id)
+{
+    if (!ImGui::CollapsingHeader("Exit names")) {
+        return;
     }
-    else {
-        exits.push_back({map_id, x, y, destination});
+    if (!exit_edit.active && TIMER_DIFF(last_exits_load) >= EXITS_RELOAD_MS) {
+        last_exits_load = TIMER_INIT();
+        LoadExits();
     }
-    SaveExits();
+    const auto on_this_map = [map_id](const MapExit& e) { return e.map_id == map_id; };
+    if (std::ranges::none_of(exits, on_this_map)) {
+        ImGui::TextDisabled("No exits known for this map yet: go there once with this plugin loaded.");
+        return;
+    }
+    ImGui::TextDisabled("Type the right name and press Enter. Empty the box to go back to the guess. Then press Make spawn map again.");
+    const auto shown_exits = exits;
+    if (ImGui::BeginTable("exit_names", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
+        ImGui::TableSetupColumn("Position", ImGuiTableColumnFlags_WidthFixed, 110.0f);
+        ImGui::TableSetupColumn("Leads to", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("Source", ImGuiTableColumnFlags_WidthFixed, 110.0f);
+        ImGui::TableHeadersRow();
+        for (const auto& exit : shown_exits) {
+            if (!on_this_map(exit)) {
+                continue;
+            }
+            ImGui::PushID(exit.x);
+            ImGui::PushID(exit.y);
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::Text("%d, %d", exit.x, exit.y);
+            if (exit.map_id == current_map_id && ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("%.0f away from you", Distance(static_cast<float>(exit.x), static_cast<float>(exit.y), player_x, player_y));
+            }
+            ImGui::TableNextColumn();
+            const bool editing = exit_edit.active && exit_edit.map_id == map_id && exit_edit.x == exit.x && exit_edit.y == exit.y;
+            char name[EXIT_NAME_SIZE];
+            std::snprintf(name, sizeof(name), "%s", editing ? exit_edit.name.c_str() : (exit.destination.empty() ? exit.guess : exit.destination).c_str());
+            ImGui::SetNextItemWidth(-1.f);
+            ImGui::InputText("##name", name, sizeof(name));
+            if (ImGui::IsItemActive()) {
+                exit_edit = {true, map_id, exit.x, exit.y, name};
+            }
+            else if (editing) {
+                exit_edit = {};
+            }
+            if (ImGui::IsItemDeactivatedAfterEdit()) {
+                RenameExit(map_id, exit.x, exit.y, name);
+            }
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(exit.typed ? "typed by you" : exit.destination.empty() ? "map guess" : "walked through");
+            ImGui::PopID();
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    if (!exit_status.empty()) {
+        ImGui::TextDisabled("%s", exit_status.c_str());
+    }
 }
 
 void ChestRunLogger::RefreshExportedMaps()
@@ -1545,6 +1661,7 @@ std::map<ChestRunLogger::SkinKey, std::string> ChestRunLogger::UpdateSkinNames(c
 
 void ChestRunLogger::MakeSpawnMap(const uint32_t map_id)
 {
+    LoadExits();
     RefreshExportedMaps();
     const auto saved = std::ranges::find(exported_maps, map_id, &ExportedMap::map_id);
     const auto shape = saved == exported_maps.end() ? std::string{} : ReadWholeFile(saved->path);
@@ -1976,6 +2093,138 @@ void ChestRunLogger::OnItemDropped(const uint32_t item_id, const GW::Vec2f& pos)
     Decode(enc_info, loot_id, DecodeLootInfo);
 }
 
+void ChestRunLogger::TrackGroundDrop(const uint32_t item_id, const GW::Vec2f& pos)
+{
+    const auto* item = terminating ? nullptr : GW::Items::GetItemById(item_id);
+    if (!item || !NeedsIdentifying(*item) || GW::Map::GetInstanceType() != GW::Constants::InstanceType::Explorable) {
+        return;
+    }
+    const auto known = std::ranges::find_if(ground_drops, [&](const GroundDrop& d) {
+        return d.state == PickupState::OnGround && d.model_file_id == item->model_file_id && d.x == Rounded(pos.x) && d.y == Rounded(pos.y);
+    });
+    if (known != ground_drops.end()) {
+        known->item_id = item_id;
+        return;
+    }
+    const auto* agents = GW::Agents::GetAgentArray();
+    const bool near_gadget = agents && std::ranges::any_of(*agents, [&pos](const GW::Agent* agent) {
+        const auto* gadget = agent ? agent->GetAsAgentGadget() : nullptr;
+        return gadget && Distance(gadget->pos.x, gadget->pos.y, pos.x, pos.y) <= CHEST_LOOT_RADIUS;
+    });
+    if (!near_gadget) {
+        return;
+    }
+    GroundDrop drop;
+    drop.item_id = item_id;
+    drop.model_file_id = item->model_file_id;
+    drop.map_id = static_cast<uint32_t>(GW::Map::GetMapID());
+    drop.x = Rounded(pos.x);
+    drop.y = Rounded(pos.y);
+    if (item->mod_struct && item->mod_struct_size) {
+        drop.raw_mods = FormatRawMods({item->mod_struct, item->mod_struct + item->mod_struct_size});
+    }
+    ground_drops.push_back(std::move(drop));
+}
+
+void ChestRunLogger::CheckPickups()
+{
+    const auto me = GW::Agents::GetControlledCharacterId();
+    for (auto& drop : ground_drops) {
+        if (drop.state != PickupState::OnGround || drop.map_id != current_map_id) {
+            continue;
+        }
+        if (drop.file.empty() && map_name_for == current_map_id && !map_name.empty()) {
+            drop.file = RunFilePath(current_map_id, WideToUtf8(map_name.c_str()));
+        }
+        if (!drop.item_id) {
+            continue;
+        }
+        const auto owner = item_owners.find(drop.item_id);
+        drop.reserved_for_me |= me && owner != item_owners.end() && owner->second == me;
+        const auto* item = GW::Items::GetItemById(drop.item_id);
+        if (item && item->bag && item->model_file_id == drop.model_file_id) {
+            drop.state = PickupState::PickedUp;
+            drop.resolved_at = TIMER_INIT();
+        }
+    }
+}
+
+void ChestRunLogger::LeaveGroundDrops()
+{
+    std::erase_if(ground_drops, [](const GroundDrop& d) { return d.state == PickupState::OnGround && !d.reserved_for_me; });
+    for (auto& drop : ground_drops) {
+        if (drop.state == PickupState::OnGround) {
+            drop.state = PickupState::LeftBehind;
+            drop.resolved_at = TIMER_INIT();
+        }
+    }
+}
+
+void ChestRunLogger::WritePickups()
+{
+    last_pickups_write = TIMER_INIT();
+    std::erase_if(ground_drops, [](const GroundDrop& d) {
+        return d.state != PickupState::OnGround && (d.file.empty() || TIMER_DIFF(d.resolved_at) >= PICKUP_KEEP_MS);
+    });
+    const auto me = MyName();
+    if (me.empty()) {
+        return;
+    }
+    std::set<std::filesystem::path> files;
+    for (const auto& drop : ground_drops) {
+        if (drop.state != PickupState::OnGround) {
+            files.insert(drop.file);
+        }
+    }
+    for (const auto& path : files) {
+        std::error_code ec;
+        if (!std::filesystem::exists(path, ec)) {
+            continue;
+        }
+        std::set<const GroundDrop*> written;
+        const bool saved = EditFileLocked(path, [&](std::string& content) {
+            auto lines = SplitLines(content);
+            const auto table = ReadCsvHeader(lines, csv_sep);
+            const auto c_picked = table.Column("picked_up"), c_opener = table.Column("opened_by"), c_file = table.Column("model_file_id");
+            const auto c_x = table.Column("item_x"), c_y = table.Column("item_y"), c_raw = table.Column("raw_mods");
+            if (std::max({c_picked, c_opener, c_file, c_x, c_y, c_raw}) == SIZE_MAX) {
+                return false;
+            }
+            for (const auto& drop : ground_drops) {
+                if (drop.state == PickupState::OnGround || drop.file != path) {
+                    continue;
+                }
+                for (size_t i = lines.size(); i-- > table.first_row;) {
+                    if (lines[i].find(me) == std::string::npos || lines[i].find(drop.x) == std::string::npos) {
+                        continue;
+                    }
+                    auto f = SplitCsvLine(lines[i], table.sep);
+                    f.resize(std::max(f.size(), table.header.size()));
+                    if (f[c_opener] != me || f[c_x] != drop.x || f[c_y] != drop.y || f[c_file] != Num(drop.model_file_id)
+                        || f[c_raw] != drop.raw_mods || !f[c_picked].empty()) {
+                        continue;
+                    }
+                    f[c_picked] = drop.state == PickupState::PickedUp ? "yes" : "no";
+                    lines[i] = JoinCsv(f, table.sep);
+                    written.insert(&drop);
+                    break;
+                }
+            }
+            if (written.empty()) {
+                return false;
+            }
+            content.clear();
+            for (const auto& line : lines) {
+                content += line + "\r\n";
+            }
+            return true;
+        });
+        if (saved) {
+            std::erase_if(ground_drops, [&written](const GroundDrop& d) { return written.contains(&d); });
+        }
+    }
+}
+
 void ChestRunLogger::OnItemOwnerChanged(const uint32_t item_id, const uint32_t owner_agent_id)
 {
     item_owners[item_id] = owner_agent_id;
@@ -1986,6 +2235,11 @@ void ChestRunLogger::OnItemIdReused(const uint32_t item_id)
 {
     seen_items.erase(item_id);
     item_owners.erase(item_id);
+    for (auto& drop : ground_drops) {
+        if (drop.item_id == item_id) {
+            drop.item_id = 0;
+        }
+    }
     watched_unidentified.erase(item_id);
 }
 
@@ -2378,23 +2632,45 @@ void ChestRunLogger::SplitOldCsv()
 
 bool ChestRunLogger::AppendCsvLines(const std::filesystem::path& path, const std::vector<std::string>& lines)
 {
-    std::error_code ec;
-    // A file started by an older build has different columns; move it aside rather than mixing layouts.
     if (!checked_headers.contains(path)) {
-        std::string existing_sep_line;
-        std::string existing_header;
-        if (std::ifstream existing(path); existing.is_open()) {
-            std::getline(existing, existing_sep_line);
-            std::getline(existing, existing_header);
+        bool unknown_layout = false;
+        const auto columns = SplitCsvLine(csv_header.substr(csv_header.find('\n') + 1), csv_sep);
+        const bool checked = EditFileLocked(path, [this, &unknown_layout, &columns](std::string& content) {
+            const auto old_lines = SplitLines(content);
+            const auto old = ReadCsvHeader(old_lines, csv_sep);
+            if (content.empty() || (old.sep == csv_sep && old.header == columns)) {
+                return false;
+            }
+            unknown_layout = std::ranges::any_of(old.header, [&columns](const std::string& c) { return !std::ranges::contains(columns, c); });
+            if (unknown_layout) {
+                return false;
+            }
+            content = csv_header + "\r\n";
+            content.insert(content.find('\n'), "\r");
+            for (size_t i = old.first_row; i < old_lines.size(); ++i) {
+                if (old_lines[i].empty()) {
+                    continue;
+                }
+                const auto fields = SplitCsvLine(old_lines[i], old.sep);
+                std::vector<std::string> row(columns.size());
+                for (size_t c = 0; c < columns.size(); ++c) {
+                    const auto source = old.Column(columns[c]);
+                    row[c] = source < fields.size() ? fields[source] : std::string{};
+                }
+                content += JoinCsv(row, csv_sep) + "\r\n";
+            }
+            return true;
+        });
+        if (!checked) {
+            return false;
         }
-        existing_header = existing_sep_line + "\n" + existing_header;
-        std::erase(existing_header, '\r');
-        if (!existing_sep_line.empty() && existing_header != csv_header) {
+        if (unknown_layout) {
             SYSTEMTIME st;
             GetLocalTime(&st);
             wchar_t suffix[48];
             std::swprintf(suffix, std::size(suffix), L"_old_%04d-%02d-%02d_%02d%02d%02d.csv", st.wYear, st.wMonth, st.wDay,
                 st.wHour, st.wMinute, st.wSecond);
+            std::error_code ec;
             std::filesystem::rename(path, path.parent_path() / (path.stem().wstring() + suffix), ec);
             if (ec) {
                 return false;
@@ -2576,6 +2852,9 @@ void ChestRunLogger::WriteIdentifiedMods()
         if (entry.path().extension() != L".csv" || stem.find(L"_old_") != std::wstring::npos || stem.find(L"_unsaved_") != std::wstring::npos) {
             continue;
         }
+        if (!std::ifstream(entry.path()).is_open()) {
+            return;
+        }
         RunFile file{entry.path(), SplitLines(ReadWholeFile(entry.path()))};
         file.table = ReadCsvHeader(file.lines, csv_sep);
         if (file.table.Column("identified_name") != SIZE_MAX) {
@@ -2611,7 +2890,7 @@ void ChestRunLogger::WriteIdentifiedMods()
             const auto c_opener = col("opened_by"), c_done = col("identified_name"), c_model = col("model_id"), c_file = col("model_file_id");
             const auto c_type = col("item_type"), c_rarity = col("rarity"), c_req = col("req_value"), c_attr = col("req_attribute");
             const auto c_dmg = col("damage_max"), c_raw = col("raw_mods"), c_date = col("date"), c_time = col("time");
-            const auto c_done_raw = col("identified_raw_mods");
+            const auto c_done_raw = col("identified_raw_mods"), c_picked = col("picked_up");
             const auto needed = std::max({c_opener, c_model, c_file, c_rarity});
             if (needed == SIZE_MAX) {
                 continue;
@@ -2627,7 +2906,7 @@ void ChestRunLogger::WriteIdentifiedMods()
                     already_logged = true;
                     break;
                 }
-                if (f.size() <= needed || f[c_opener] != me || !at(c_done).empty() || f[c_model] != Num(identified.model_id)
+                if (f.size() <= needed || f[c_opener] != me || !at(c_done).empty() || at(c_picked) == "no" || f[c_model] != Num(identified.model_id)
                     || f[c_file] != Num(identified.model_file_id) || f[c_rarity] != identified.rarity || at(c_type) != identified.type) {
                     continue;
                 }
@@ -2639,11 +2918,11 @@ void ChestRunLogger::WriteIdentifiedMods()
                 }
                 const auto drop_mods = SplitRawMods(at(c_raw));
                 const bool mods_kept = std::ranges::all_of(drop_mods, [&identified_mods](const std::string& m) { return identified_mods.contains(m); });
-                if (identified.catch_up && (drop_mods.empty() || !mods_kept)) {
+                if (drop_mods.empty() || !mods_kept) {
                     continue;
                 }
                 // Newest first: the bags hold the latest drops, older rows are mostly items sold or salvaged unidentified.
-                const int score = mods_kept ? 1 : 0;
+                const int score = at(c_picked) == "yes" ? 1 : 0;
                 const auto when = at(c_date) + " " + at(c_time);
                 if (score > best.score || (score == best.score && when >= best.when)) {
                     best = {fi, li, score, when};
@@ -2831,6 +3110,7 @@ void ChestRunLogger::Update(float)
         portals_for_map = 0;
         arrival_checked = false;
         EndRun();
+        LeaveGroundDrops();
         seen_items.clear();
         item_owners.clear();
         chest_messages.clear();
@@ -2873,9 +3153,14 @@ void ChestRunLogger::Update(float)
     }
     if (!arrival_checked && have_player_pos && portals_for_map == current_map_id) {
         arrival_checked = true;
-        const auto* portal = NearestPortal(player_x, player_y, ARRIVE_PORTAL_RANGE);
-        if (portal && in_explorable && previous_map_id && previous_map_id != current_map_id) {
-            RecordExit(current_map_id, *portal, previous_map_name);
+        if (in_explorable && previous_map_id && previous_map_id != current_map_id) {
+            if (const auto* portal = NearestPortal(player_x, player_y, ARRIVE_PORTAL_RANGE)) {
+                RecordExit(current_map_id, *portal, previous_map_name);
+            }
+            else {
+                // Some town portals are not portal props, so the spawn point stands in for them.
+                RecordExit(current_map_id, {player_x, player_y}, previous_map_name, SPAWN_ENTRANCE_RANGE);
+            }
         }
     }
 
@@ -2922,6 +3207,13 @@ void ChestRunLogger::Update(float)
     }
     if (map_loaded && TIMER_DIFF(last_inventory_watch) >= INVENTORY_WATCH_MS) {
         WatchInventory();
+    }
+    if (map_loaded && in_explorable && !map_changed) {
+        CheckPickups();
+    }
+    if (TIMER_DIFF(last_pickups_write) >= MODS_WRITE_MS
+        && std::ranges::any_of(ground_drops, [](const GroundDrop& d) { return d.state != PickupState::OnGround; })) {
+        WritePickups();
     }
     for (auto& identified : identified_items) {
         if (!identified.captured && TIMER_DIFF(identified.found_at) >= IDENTIFIED_SETTLE_MS) {
@@ -3015,6 +3307,7 @@ void ChestRunLogger::Draw(IDirect3DDevice9*)
         ImGui::SameLine();
         ImGui::TextDisabled("%s", spawn_map_status.c_str());
     }
+    DrawExitNames(chosen_map);
 
     if (id_all.active) {
         if (ImGui::Button("Stop identifying")) {

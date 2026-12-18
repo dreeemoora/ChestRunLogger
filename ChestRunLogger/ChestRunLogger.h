@@ -124,6 +124,25 @@ struct IdentifiedItem {
     std::string info;
 };
 
+enum class PickupState : uint8_t {
+    OnGround,
+    PickedUp,
+    LeftBehind,
+};
+
+struct GroundDrop {
+    uint32_t item_id = 0;
+    uint32_t model_file_id = 0;
+    uint32_t map_id = 0;
+    std::string x;
+    std::string y;
+    std::string raw_mods;
+    std::filesystem::path file;
+    bool reserved_for_me = false;
+    PickupState state = PickupState::OnGround;
+    clock_t resolved_at = 0;
+};
+
 struct OpenerStats {
     uint32_t chests = 0;
     uint32_t items = 0;
@@ -171,6 +190,7 @@ public:
 
     void OnGadgetInteract(uint32_t agent_id);
     void OnItemDropped(uint32_t item_id, const GW::Vec2f& pos);
+    void TrackGroundDrop(uint32_t item_id, const GW::Vec2f& pos);
     void OnItemOwnerChanged(uint32_t item_id, uint32_t owner_agent_id);
     void OnItemIdReused(uint32_t item_id);
     void OnAgentStateChanged(uint32_t agent_id, bool dead);
@@ -188,8 +208,11 @@ private:
     void ApplyGuess(uint32_t map_id, int x, int y, const std::string& destination);
     const GW::Vec2f* NearestPortal(float x, float y, float max_distance) const;
     void LoadExits();
-    void SaveExits() const;
-    void RecordExit(uint32_t map_id, const GW::Vec2f& portal, const std::string& destination);
+    void ParseExits(const std::string& content);
+    bool ChangeExits(const std::function<bool()>& change);
+    void RenameExit(uint32_t map_id, int x, int y, std::string name);
+    void DrawExitNames(uint32_t map_id);
+    void RecordExit(uint32_t map_id, const GW::Vec2f& portal, const std::string& destination, int same_range = 300);
     void RefreshExportedMaps();
     void MakeSpawnMap(uint32_t map_id);
     using SkinKey = std::pair<std::string, std::string>;
@@ -215,6 +238,9 @@ private:
     std::filesystem::path RunFilePath(uint32_t map_id, const std::string& name);
     void SplitOldCsv();
 
+    void CheckPickups();
+    void LeaveGroundDrops();
+    void WritePickups();
     void WatchInventory();
     void QueueAlreadyIdentified();
     void CaptureIdentified(IdentifiedItem& identified);
@@ -236,6 +262,8 @@ private:
 
     std::unordered_map<uint32_t, uint32_t> watched_unidentified;
     std::deque<IdentifiedItem> identified_items;
+    std::deque<GroundDrop> ground_drops;
+    clock_t last_pickups_write = 0;
     clock_t last_inventory_watch = 0;
     clock_t last_mods_write = 0;
     uint32_t mods_logged = 0;
@@ -298,7 +326,17 @@ private:
         int y = 0;
         std::string destination;
         std::string guess;
+        bool typed = false;
     };
+    struct ExitEdit {
+        bool active = false;
+        uint32_t map_id = 0;
+        int x = 0;
+        int y = 0;
+        std::string name;
+    } exit_edit;
+    std::string exit_status;
+    clock_t last_exits_load = 0;
     std::vector<MapExit> exits;
     struct PendingGuess {
         uint32_t map_id = 0;

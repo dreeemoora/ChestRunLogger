@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.2.0
+
+- **New `picked_up` column (yes / no).** Sometimes you open a chest but have no time to pick up the
+  loot. The game client of the player who opened the chest now watches its drops and writes `yes` once
+  the item is picked up, or `no` if it is left on the ground. A `no` row never gets mods.
+- **Stricter mod matching.** An identified item now fills a row only when every mod it showed when it
+  dropped is still on it. Look-alike items that did not come from a logged chest (monster drops, for
+  example) no longer fill a chest row.
+- **Exit names in the window.** A new "Exit names" section lists the exits of the current map. Type the
+  right name and press Enter to fix a wrong guess. Names you type are kept and never replaced by later
+  guesses or walks.
+- **Entrances without a portal.** Some maps are entered from a town without a portal next to you
+  (Bukdek Byway from Kaineng Center, for example). The plugin now records where you arrive as the exit
+  to the map you came from, and the spawn map shows it.
+- `maps\exits.csv` is now safe with several game clients: each one locks it, reads it, makes its change
+  and writes it back, so clients no longer overwrite each other's exits.
+- When an update adds columns, your existing CSV gets the new columns in place instead of being renamed
+  `_old_`. Only a CSV with columns the plugin does not know is still moved aside.
+- **Update every account at the same time.** An older version that is logging would see the new columns
+  and move the CSV aside as `_old_`.
+
 ## 1.1.0
 
 - **Catch up items identified without the plugin.** "Identify & log" now also picks up blue, purple
