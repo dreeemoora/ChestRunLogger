@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.1
+
+- **Drops the logging account missed are now logged.** Sometimes the game never shows the logging
+  account a party member's chest drop, so that item had no row (and later showed up as "identified not
+  from a logged chest"). The account that opened the chest always sees its own drop: when it finds no
+  row for it, it now adds the row itself, in the same run and chest, with its `picked_up` value. The
+  row goes at the end of the file, and its lockpick columns stay empty.
+- For this, **load the plugin on every account** (logging stays ticked on one only). The window of
+  each account shows how many rows it added.
+- Update every account at the same time.
+
 ## 1.2.0
 
 - **New `picked_up` column (yes / no).** Sometimes you open a chest but have no time to pick up the

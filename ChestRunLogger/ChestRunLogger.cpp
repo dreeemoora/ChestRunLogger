@@ -84,7 +84,10 @@ namespace {
     constexpr clock_t IDENTIFIED_SETTLE_MS = 750;
     constexpr clock_t MODS_WRITE_MS = 2000;
     constexpr clock_t UNMATCHED_KEEP_MS = 30000;
-    constexpr clock_t PICKUP_KEEP_MS = 60000;
+    constexpr clock_t PICKUP_KEEP_MS = 180000;
+    // The logging account sometimes never receives a party member's drop, so the opener adds that row itself.
+    constexpr clock_t MISSED_ROW_WAIT_MS = 45000;
+    constexpr int MISSED_ROW_WINDOW_S = 300;
     constexpr clock_t IDENTIFY_TIMEOUT_MS = 5000;
     constexpr clock_t IDENTIFY_PACE_MS = 250;
 
@@ -2037,6 +2040,17 @@ void ChestRunLogger::OnItemDropped(const uint32_t item_id, const GW::Vec2f& pos)
     }
     opening->last_loot_at = TIMER_INIT();
 
+    auto loot = MakeLoot(item_id, *item, pos);
+    const auto loot_id = loot.id;
+    const auto enc_name = loot.enc_name;
+    const auto enc_info = loot.enc_info;
+    opening->loot.push_back(std::move(loot));
+    Decode(enc_name, loot_id, DecodeLootName);
+    Decode(enc_info, loot_id, DecodeLootInfo);
+}
+
+ChestLoot ChestRunLogger::MakeLoot(const uint32_t item_id, const GW::Item& item, const GW::Vec2f& pos)
+{
     ChestLoot loot;
     loot.id = next_id++;
     loot.created = TIMER_INIT();
@@ -2044,53 +2058,66 @@ void ChestRunLogger::OnItemDropped(const uint32_t item_id, const GW::Vec2f& pos)
     loot.x = pos.x;
     loot.y = pos.y;
     loot.item_id = item_id;
-    loot.quantity = item->quantity > 0 ? item->quantity : 1;
-    loot.value = item->value;
-    loot.item_type = static_cast<uint32_t>(item->type);
-    if (item->type == GW::Constants::ItemType::Gold_Coin) {
+    loot.quantity = item.quantity > 0 ? item.quantity : 1;
+    loot.value = item.value;
+    loot.item_type = static_cast<uint32_t>(item.type);
+    if (item.type == GW::Constants::ItemType::Gold_Coin) {
         loot.gold = true;
         loot.name = "Gold";
-        loot.quantity = item->value;
+        loot.quantity = item.value;
+        return loot;
     }
-    else {
-        loot.model_id = item->model_id;
-        loot.model_file_id = item->model_file_id;
-        loot.profession = item->profession;
-        loot.interaction = item->interaction;
-        loot.item_formula = item->item_formula;
-        loot.dye = item->dye;
-        if (item->mod_struct && item->mod_struct_size) {
-            loot.raw_mods.assign(item->mod_struct, item->mod_struct + item->mod_struct_size);
-        }
-        if (const auto* req = FindModifier(loot.raw_mods, MOD_REQUIREMENT)) {
-            loot.req_value = req->arg2() & 0xf;
-            loot.req_attribute = AttributeLabel(req->arg1());
-        }
-        if (const auto* dmg = FindModifier(loot.raw_mods, MOD_DAMAGE)) {
-            loot.damage_min = dmg->arg2() & 0xff;
-            loot.damage_max = dmg->arg1() & 0xff;
-            if (const auto* dmg_type = FindModifier(loot.raw_mods, MOD_DAMAGE_TYPE)) {
-                loot.damage_type = DamageTypeLabel(dmg_type->arg1());
-            }
-        }
-        if (item->name_enc) {
-            loot.enc_item_name = item->name_enc;
-        }
-        const wchar_t* enc = item->complete_name_enc && *item->complete_name_enc ? item->complete_name_enc : item->name_enc;
-        if (enc) {
-            loot.enc_name = enc;
-        }
-        if (item->info_string && *item->info_string) {
-            loot.enc_info = item->info_string;
-        }
-        loot.decodes_left = (loot.enc_name.empty() ? 0 : 1) + (loot.enc_info.empty() ? 0 : 1);
+    loot.model_id = item.model_id;
+    loot.model_file_id = item.model_file_id;
+    loot.profession = item.profession;
+    loot.interaction = item.interaction;
+    loot.item_formula = item.item_formula;
+    loot.dye = item.dye;
+    if (item.mod_struct && item.mod_struct_size) {
+        loot.raw_mods.assign(item.mod_struct, item.mod_struct + item.mod_struct_size);
     }
-    const auto loot_id = loot.id;
-    const auto enc_name = loot.enc_name;
-    const auto enc_info = loot.enc_info;
-    opening->loot.push_back(std::move(loot));
-    Decode(enc_name, loot_id, DecodeLootName);
-    Decode(enc_info, loot_id, DecodeLootInfo);
+    if (const auto* req = FindModifier(loot.raw_mods, MOD_REQUIREMENT)) {
+        loot.req_value = req->arg2() & 0xf;
+        loot.req_attribute = AttributeLabel(req->arg1());
+    }
+    if (const auto* dmg = FindModifier(loot.raw_mods, MOD_DAMAGE)) {
+        loot.damage_min = dmg->arg2() & 0xff;
+        loot.damage_max = dmg->arg1() & 0xff;
+        if (const auto* dmg_type = FindModifier(loot.raw_mods, MOD_DAMAGE_TYPE)) {
+            loot.damage_type = DamageTypeLabel(dmg_type->arg1());
+        }
+    }
+    if (item.name_enc) {
+        loot.enc_item_name = item.name_enc;
+    }
+    if (const wchar_t* enc = item.complete_name_enc && *item.complete_name_enc ? item.complete_name_enc : item.name_enc) {
+        loot.enc_name = enc;
+    }
+    if (item.info_string && *item.info_string) {
+        loot.enc_info = item.info_string;
+    }
+    loot.decodes_left = (loot.enc_name.empty() ? 0 : 1) + (loot.enc_info.empty() ? 0 : 1);
+    return loot;
+}
+
+std::vector<std::string> ChestRunLogger::LootFields(const ChestLoot& loot)
+{
+    std::vector<std::string> fields = {loot.name, Num(loot.quantity), Num(loot.value), loot.rarity, Rounded(loot.x), Rounded(loot.y), Num(loot.item_id)};
+    if (loot.gold) {
+        fields.resize(ITEM_FIELDS);
+        return fields;
+    }
+    char dye_buf[32];
+    std::snprintf(dye_buf, sizeof(dye_buf), "%u:%u/%u/%u/%u", loot.dye.dye_tint, static_cast<uint32_t>(loot.dye.dye1),
+        static_cast<uint32_t>(loot.dye.dye2), static_cast<uint32_t>(loot.dye.dye3), static_cast<uint32_t>(loot.dye.dye4));
+    char interaction_buf[16];
+    std::snprintf(interaction_buf, sizeof(interaction_buf), "0x%08X", loot.interaction);
+    fields.insert(fields.end(), {Num(loot.model_id), Num(loot.model_file_id), ItemTypeLabel(loot.item_type),
+        ProfessionLabel(loot.profession), loot.req_value ? Num(loot.req_value) : "", loot.req_attribute,
+        loot.damage_max ? Num(loot.damage_min) : "", loot.damage_max ? Num(loot.damage_max) : "", loot.damage_type,
+        (loot.interaction & 0x08000000) ? "1" : "0", dye_buf, interaction_buf, Num(loot.item_formula),
+        FormatRawMods(loot.raw_mods)});
+    return fields;
 }
 
 void ChestRunLogger::TrackGroundDrop(const uint32_t item_id, const GW::Vec2f& pos)
@@ -2106,12 +2133,24 @@ void ChestRunLogger::TrackGroundDrop(const uint32_t item_id, const GW::Vec2f& po
         known->item_id = item_id;
         return;
     }
-    const auto* agents = GW::Agents::GetAgentArray();
-    const bool near_gadget = agents && std::ranges::any_of(*agents, [&pos](const GW::Agent* agent) {
-        const auto* gadget = agent ? agent->GetAsAgentGadget() : nullptr;
-        return gadget && Distance(gadget->pos.x, gadget->pos.y, pos.x, pos.y) <= CHEST_LOOT_RADIUS;
-    });
-    if (!near_gadget) {
+    const GW::AgentGadget* chest = nullptr;
+    auto chest_distance = CHEST_LOOT_RADIUS;
+    if (const auto* agents = GW::Agents::GetAgentArray()) {
+        for (const auto* agent : *agents) {
+            const auto* gadget = agent ? agent->GetAsAgentGadget() : nullptr;
+            if (!gadget) {
+                continue;
+            }
+            const auto distance = Distance(gadget->pos.x, gadget->pos.y, pos.x, pos.y);
+            const bool locked = gadget->extra_type == LOCKED_CHEST_EXTRA_TYPE;
+            const bool chest_locked = chest && chest->extra_type == LOCKED_CHEST_EXTRA_TYPE;
+            if (distance <= CHEST_LOOT_RADIUS && (!chest || (locked && !chest_locked) || (locked == chest_locked && distance < chest_distance))) {
+                chest = gadget;
+                chest_distance = distance;
+            }
+        }
+    }
+    if (!chest) {
         return;
     }
     GroundDrop drop;
@@ -2123,7 +2162,20 @@ void ChestRunLogger::TrackGroundDrop(const uint32_t item_id, const GW::Vec2f& po
     if (item->mod_struct && item->mod_struct_size) {
         drop.raw_mods = FormatRawMods({item->mod_struct, item->mod_struct + item->mod_struct_size});
     }
+    const auto me = GW::Agents::GetControlledCharacterId();
+    const auto owner = item_owners.find(item_id);
+    drop.reserved_for_me = me && owner != item_owners.end() && owner->second == me;
+    drop.logged_here = ShouldLog() && seen_items.contains(item_id);
+    drop.chest_agent_id = chest->agent_id;
+    drop.chest_x = Rounded(chest->pos.x);
+    drop.chest_y = Rounded(chest->pos.y);
+    drop.loot = MakeLoot(item_id, *item, pos);
+    const auto loot_id = drop.loot.id;
+    const auto enc_name = drop.loot.enc_name;
+    const auto enc_info = drop.loot.enc_info;
     ground_drops.push_back(std::move(drop));
+    Decode(enc_name, loot_id, DecodeLootName);
+    Decode(enc_info, loot_id, DecodeLootInfo);
 }
 
 void ChestRunLogger::CheckPickups()
@@ -2164,7 +2216,7 @@ void ChestRunLogger::WritePickups()
 {
     last_pickups_write = TIMER_INIT();
     std::erase_if(ground_drops, [](const GroundDrop& d) {
-        return d.state != PickupState::OnGround && (d.file.empty() || TIMER_DIFF(d.resolved_at) >= PICKUP_KEEP_MS);
+        return d.state != PickupState::OnGround && (!d.reserved_for_me || d.file.empty() || TIMER_DIFF(d.resolved_at) >= PICKUP_KEEP_MS);
     });
     const auto me = MyName();
     if (me.empty()) {
@@ -2182,26 +2234,38 @@ void ChestRunLogger::WritePickups()
             continue;
         }
         std::set<const GroundDrop*> written;
+        std::set<const GroundDrop*> filled;
+        uint32_t rows_added = 0;
         const bool saved = EditFileLocked(path, [&](std::string& content) {
             auto lines = SplitLines(content);
             const auto table = ReadCsvHeader(lines, csv_sep);
             const auto c_picked = table.Column("picked_up"), c_opener = table.Column("opened_by"), c_file = table.Column("model_file_id");
             const auto c_x = table.Column("item_x"), c_y = table.Column("item_y"), c_raw = table.Column("raw_mods");
-            if (std::max({c_picked, c_opener, c_file, c_x, c_y, c_raw}) == SIZE_MAX) {
+            const auto c_date = table.Column("date"), c_time = table.Column("time"), c_map = table.Column("map_id");
+            const auto c_chest = table.Column("chest_agent_id"), c_chest_x = table.Column("chest_x"), c_chest_y = table.Column("chest_y");
+            if (std::max({c_picked, c_opener, c_file, c_x, c_y, c_raw, c_date, c_time, c_map, c_chest, c_chest_x, c_chest_y}) == SIZE_MAX) {
                 return false;
             }
+            const auto seconds_of = [](const std::string& time) {
+                int h = 0, m = 0, s = 0;
+                return std::sscanf(time.c_str(), "%d:%d:%d", &h, &m, &s) == 3 ? h * 3600 + m * 60 + s : -1;
+            };
             for (const auto& drop : ground_drops) {
                 if (drop.state == PickupState::OnGround || drop.file != path) {
                     continue;
                 }
+                bool row_exists = false;
                 for (size_t i = lines.size(); i-- > table.first_row;) {
                     if (lines[i].find(me) == std::string::npos || lines[i].find(drop.x) == std::string::npos) {
                         continue;
                     }
                     auto f = SplitCsvLine(lines[i], table.sep);
                     f.resize(std::max(f.size(), table.header.size()));
-                    if (f[c_opener] != me || f[c_x] != drop.x || f[c_y] != drop.y || f[c_file] != Num(drop.model_file_id)
-                        || f[c_raw] != drop.raw_mods || !f[c_picked].empty()) {
+                    if (f[c_opener] != me || f[c_x] != drop.x || f[c_y] != drop.y || f[c_file] != Num(drop.model_file_id) || f[c_raw] != drop.raw_mods) {
+                        continue;
+                    }
+                    row_exists = true;
+                    if (!f[c_picked].empty()) {
                         continue;
                     }
                     f[c_picked] = drop.state == PickupState::PickedUp ? "yes" : "no";
@@ -2209,6 +2273,53 @@ void ChestRunLogger::WritePickups()
                     written.insert(&drop);
                     break;
                 }
+                if (written.contains(&drop)) {
+                    continue;
+                }
+                if (row_exists) {
+                    filled.insert(&drop);
+                    continue;
+                }
+                if (!drop.reserved_for_me || drop.logged_here || !drop.chest_agent_id || drop.loot.decodes_left) {
+                    continue;
+                }
+                const auto drop_date = DateString(drop.loot.when);
+                const auto drop_seconds = seconds_of(TimeString(drop.loot.when));
+                std::vector<std::string> chest_row;
+                bool later_row = false;
+                for (size_t i = lines.size(); i-- > table.first_row;) {
+                    if (lines[i].find(drop.chest_x) == std::string::npos || !lines[i].starts_with(drop_date)) {
+                        continue;
+                    }
+                    auto f = SplitCsvLine(lines[i], table.sep);
+                    f.resize(std::max(f.size(), table.header.size()));
+                    const auto row_seconds = seconds_of(f[c_time]);
+                    if (f[c_map] != Num(drop.map_id) || f[c_chest] != Num(drop.chest_agent_id) || f[c_chest_x] != drop.chest_x
+                        || f[c_chest_y] != drop.chest_y || row_seconds < 0 || std::abs(row_seconds - drop_seconds) > MISSED_ROW_WINDOW_S) {
+                        continue;
+                    }
+                    later_row |= row_seconds >= drop_seconds;
+                    if (chest_row.empty()) {
+                        chest_row = std::move(f);
+                    }
+                }
+                if (chest_row.empty() || (!later_row && TIMER_DIFF(drop.resolved_at) < MISSED_ROW_WAIT_MS)) {
+                    continue;
+                }
+                std::vector<std::string> row(chest_row.begin(), chest_row.begin() + c_opener);
+                row[c_date] = drop_date;
+                row[c_time] = TimeString(drop.loot.when);
+                row.push_back(me);
+                row.resize(row.size() + OPENER_FIELDS - 1);
+                auto loot = drop.loot;
+                loot.name = loot.name.empty() ? "?" : loot.name;
+                loot.rarity = loot.rarity.empty() && !loot.gold ? "White" : loot.rarity;
+                std::ranges::move(LootFields(loot), std::back_inserter(row));
+                row.resize(std::max(row.size(), table.header.size()));
+                row[c_picked] = drop.state == PickupState::PickedUp ? "yes" : "no";
+                lines.push_back(JoinCsv(row, table.sep));
+                written.insert(&drop);
+                ++rows_added;
             }
             if (written.empty()) {
                 return false;
@@ -2220,8 +2331,9 @@ void ChestRunLogger::WritePickups()
             return true;
         });
         if (saved) {
-            std::erase_if(ground_drops, [&written](const GroundDrop& d) { return written.contains(&d); });
+            missed_rows_added += rows_added;
         }
+        std::erase_if(ground_drops, [&](const GroundDrop& d) { return filled.contains(&d) || (saved && written.contains(&d)); });
     }
 }
 
@@ -2272,6 +2384,11 @@ ChestLoot* ChestRunLogger::FindLoot(const uintptr_t id)
             if (loot.id == id) {
                 return &loot;
             }
+        }
+    }
+    for (auto& drop : ground_drops) {
+        if (drop.loot.id == id) {
+            return &drop.loot;
         }
     }
     return nullptr;
@@ -2532,23 +2649,7 @@ void ChestRunLogger::FinalizeOpening(ChestOpening& opening)
             fields.push_back(loot.opened_by);
             fields.resize(fields.size() + OPENER_FIELDS - 1);
         }
-        fields.insert(fields.end(), {loot.name, Num(loot.quantity), Num(loot.value), loot.rarity, Rounded(loot.x), Rounded(loot.y),
-            Num(loot.item_id)});
-        if (loot.gold) {
-            fields.resize(fields.size() + ITEM_FIELDS - 7);
-        }
-        else {
-            char dye_buf[32];
-            std::snprintf(dye_buf, sizeof(dye_buf), "%u:%u/%u/%u/%u", loot.dye.dye_tint, static_cast<uint32_t>(loot.dye.dye1),
-                static_cast<uint32_t>(loot.dye.dye2), static_cast<uint32_t>(loot.dye.dye3), static_cast<uint32_t>(loot.dye.dye4));
-            char interaction_buf[16];
-            std::snprintf(interaction_buf, sizeof(interaction_buf), "0x%08X", loot.interaction);
-            fields.insert(fields.end(), {Num(loot.model_id), Num(loot.model_file_id), ItemTypeLabel(loot.item_type),
-                ProfessionLabel(loot.profession), loot.req_value ? Num(loot.req_value) : "", loot.req_attribute,
-                loot.damage_max ? Num(loot.damage_min) : "", loot.damage_max ? Num(loot.damage_max) : "", loot.damage_type,
-                (loot.interaction & 0x08000000) ? "1" : "0", dye_buf, interaction_buf, Num(loot.item_formula),
-                FormatRawMods(loot.raw_mods)});
-        }
+        std::ranges::move(LootFields(loot), std::back_inserter(fields));
         QueueCsvLine(std::move(fields));
     }
 
@@ -3343,6 +3444,9 @@ void ChestRunLogger::Draw(IDirect3DDevice9*)
     }
     if (!id_status.empty()) {
         ImGui::TextDisabled("%s", id_status.c_str());
+    }
+    if (missed_rows_added) {
+        ImGui::TextDisabled("%u chest drop(s) of this account added: the logging account had missed them.", missed_rows_added);
     }
     if (!split_status.empty()) {
         ImGui::TextDisabled("%s", split_status.c_str());

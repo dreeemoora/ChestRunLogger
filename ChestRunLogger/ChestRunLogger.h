@@ -139,6 +139,11 @@ struct GroundDrop {
     std::string raw_mods;
     std::filesystem::path file;
     bool reserved_for_me = false;
+    bool logged_here = false;
+    uint32_t chest_agent_id = 0;
+    std::string chest_x;
+    std::string chest_y;
+    ChestLoot loot;
     PickupState state = PickupState::OnGround;
     clock_t resolved_at = 0;
 };
@@ -225,6 +230,8 @@ private:
     ChestLoot* FindLoot(uintptr_t id);
     void MatchChestMessages();
     void FinalizeOpening(ChestOpening& opening);
+    ChestLoot MakeLoot(uint32_t item_id, const GW::Item& item, const GW::Vec2f& pos);
+    static std::vector<std::string> LootFields(const ChestLoot& loot);
     void Decode(const std::wstring& enc, uintptr_t id, uintptr_t slot);
     uint32_t CountKeys() const;
     std::string PlayerName(uint32_t agent_id) const;
@@ -269,6 +276,7 @@ private:
     uint32_t mods_logged = 0;
     uint32_t mods_caught_up = 0;
     uint32_t mods_not_from_chest = 0;
+    uint32_t missed_rows_added = 0;
 
     struct IdentifyAll {
         bool active = false;

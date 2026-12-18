@@ -72,6 +72,12 @@ Or compile it yourself, see [Compiling it yourself](#compiling-it-yourself).
 - **`picked_up`** (last column): `yes` once the item was picked up, `no` if it was left on the ground.
   The game client of the player who opened the chest writes it, so that account needs the plugin loaded
   (logging can stay off there). Empty means unknown.
+- **Drops the logging account missed:** sometimes the game never shows the logging account a party
+  member's chest drop. The account that opened the chest always sees its own drop, so when it finds no
+  row for it, it adds the row itself, in the same run and chest. For this, load the plugin on every
+  account (logging stays ticked on one only). The window of that account says how many rows it added.
+  Lockpick columns stay empty in those rows, and the logging account's session counts do not include
+  them.
 - The window shows, for the current run and the whole session: chests opened per player, value and
   gold count per player, items per rarity, your lockpick use and retention, the chests on this map
   (opened by whom, or not opened), and the loot.
