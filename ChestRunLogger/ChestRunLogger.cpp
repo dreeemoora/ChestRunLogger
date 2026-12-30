@@ -395,7 +395,7 @@ namespace {
 
     void OnAgentAdd(GW::HookStatus*, GW::Packet::StoC::AgentAdd* packet)
     {
-        if (g_instance && packet && packet->type == 4 && packet->unk3 == 0) {
+        if (g_instance && packet && packet->type == 4 && packet->flags == 0) {
             g_instance->OnItemDropped(packet->agent_type, packet->position);
             g_instance->TrackGroundDrop(packet->agent_type, packet->position);
         }
@@ -1508,19 +1508,27 @@ void ChestRunLogger::RenameExit(const uint32_t map_id, const int x, const int y,
 {
     name.erase(0, name.find_first_not_of(' '));
     name.erase(name.find_last_not_of(' ') + 1);
-    auto found = false;
+    auto removed = false;
     const auto saved = ChangeExits([&] {
         const auto exit = std::ranges::find_if(exits, [&](const MapExit& e) { return e.map_id == map_id && e.x == x && e.y == y; });
-        found = exit != exits.end() && (!name.empty() || !exit->guess.empty());
-        if (!found) {
-            return false;
+        if (exit == exits.end()) {
+            if (!name.empty()) {
+                exits.push_back({map_id, x, y, name, {}, true});
+            }
+            removed = name.empty();
+            return !removed;
+        }
+        if (name.empty() && exit->guess.empty()) {
+            exits.erase(exit);
+            removed = true;
+            return true;
         }
         exit->destination = name;
         exit->typed = !name.empty();
         return true;
     });
     exit_status = !saved  ? "Not saved: exits.csv is open in another program."
-                  : !found ? "Not changed: this exit has no guess to go back to."
+                  : removed ? "Name removed."
                   : name.empty() ? "Back to the world map guess."
                                  : "Saved: " + name;
 }
@@ -1530,26 +1538,51 @@ void ChestRunLogger::DrawExitNames(const uint32_t map_id)
     if (!ImGui::CollapsingHeader("Exit names")) {
         return;
     }
-    if (!exit_edit.active && TIMER_DIFF(last_exits_load) >= EXITS_RELOAD_MS) {
+    if (!exit_edit.active && (TIMER_DIFF(last_exits_load) >= EXITS_RELOAD_MS || listed_portals_for != map_id)) {
         last_exits_load = TIMER_INIT();
         LoadExits();
+        listed_portals_for = map_id;
+        listed_portals.clear();
+        RefreshExportedMaps();
+        const auto saved = std::ranges::find(exported_maps, map_id, &ExportedMap::map_id);
+        const auto shape = saved == exported_maps.end() ? std::string{} : ReadWholeFile(saved->path);
+        constexpr std::string_view key = "\"portals\":[";
+        if (const auto at = shape.find(key); at != std::string::npos) {
+            const char* p = shape.c_str() + at + key.size();
+            while (*p == '[') {
+                char* end = nullptr;
+                const auto x = static_cast<int>(std::strtol(p + 1, &end, 10));
+                const auto y = static_cast<int>(std::strtol(end + 1, &end, 10));
+                listed_portals.emplace_back(x, y);
+                p = end + 1;
+                if (*p == ',') {
+                    ++p;
+                }
+            }
+        }
     }
     const auto on_this_map = [map_id](const MapExit& e) { return e.map_id == map_id; };
-    if (std::ranges::none_of(exits, on_this_map)) {
-        ImGui::TextDisabled("No exits known for this map yet: go there once with this plugin loaded.");
+    std::vector<MapExit> shown_exits;
+    std::ranges::copy_if(exits, std::back_inserter(shown_exits), on_this_map);
+    for (const auto& [x, y] : listed_portals) {
+        const auto named = std::ranges::any_of(shown_exits, [&](const MapExit& e) {
+            return std::abs(e.x - x) <= SAME_PORTAL_RANGE && std::abs(e.y - y) <= SAME_PORTAL_RANGE;
+        });
+        if (!named) {
+            shown_exits.push_back({map_id, x, y});
+        }
+    }
+    if (shown_exits.empty()) {
+        ImGui::TextDisabled("No portals known for this map yet: go there once with this plugin loaded.");
         return;
     }
-    ImGui::TextDisabled("Type the right name and press Enter. Empty the box to go back to the guess. Then press Make spawn map again.");
-    const auto shown_exits = exits;
+    ImGui::TextDisabled("Type the right name and press Enter. Empty the box to remove it. Then press Make spawn map again.");
     if (ImGui::BeginTable("exit_names", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
         ImGui::TableSetupColumn("Position", ImGuiTableColumnFlags_WidthFixed, 110.0f);
         ImGui::TableSetupColumn("Leads to", ImGuiTableColumnFlags_WidthStretch);
         ImGui::TableSetupColumn("Source", ImGuiTableColumnFlags_WidthFixed, 110.0f);
         ImGui::TableHeadersRow();
         for (const auto& exit : shown_exits) {
-            if (!on_this_map(exit)) {
-                continue;
-            }
             ImGui::PushID(exit.x);
             ImGui::PushID(exit.y);
             ImGui::TableNextRow();
@@ -1574,7 +1607,10 @@ void ChestRunLogger::DrawExitNames(const uint32_t map_id)
                 RenameExit(map_id, exit.x, exit.y, name);
             }
             ImGui::TableNextColumn();
-            ImGui::TextUnformatted(exit.typed ? "typed by you" : exit.destination.empty() ? "map guess" : "walked through");
+            ImGui::TextUnformatted(exit.typed                  ? "typed by you"
+                                   : !exit.destination.empty() ? "walked through"
+                                   : !exit.guess.empty()       ? "map guess"
+                                                               : "no name yet");
             ImGui::PopID();
             ImGui::PopID();
         }
@@ -3402,7 +3438,7 @@ void ChestRunLogger::Draw(IDirect3DDevice9*)
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("Draws the chest spots of the chosen map from runs\\<map name>.csv on its real outline, with the chance of a chest per run,\n"
                           "and opens it in your browser (maps\\<map name>.html). Press it again after more runs to update it.\n"
-                          "Exits are named once you have walked through them with this plugin loaded.");
+                          "Exits are named once you have walked through them with this plugin loaded, or by hand under Exit names.");
     }
     if (!spawn_map_status.empty()) {
         ImGui::SameLine();

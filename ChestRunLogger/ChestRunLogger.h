@@ -346,6 +346,8 @@ private:
     std::string exit_status;
     clock_t last_exits_load = 0;
     std::vector<MapExit> exits;
+    uint32_t listed_portals_for = 0;
+    std::vector<std::pair<int, int>> listed_portals;
     struct PendingGuess {
         uint32_t map_id = 0;
         int x = 0;

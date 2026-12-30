@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.0
+
+- **Works with GWToolbox++ 8.35.** That version changed how plugins are loaded and rejects every plugin
+  built before it. This release needs Toolbox 8.35 or newer; on an older Toolbox, keep 1.2.1.
+- Your existing files and settings are kept.
+- **Name any portal.** "Exit names" now lists every portal of the map, even those the plugin has no name
+  for yet, so you can type a name without walking through. Emptying the box removes a name.
+- Update every account at the same time.
+
 ## 1.2.1
 
 - **Drops the logging account missed are now logged.** Sometimes the game never shows the logging
